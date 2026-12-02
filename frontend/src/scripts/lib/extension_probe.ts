@@ -48,6 +48,39 @@ export function installIds(addresses: Iterable<string>): string[] {
     return [...ids];
 }
 
+export interface KnownExtension {
+    name: string;
+    // Why the extension reveals its install ID, and how to stop it.
+    fix: string;
+    issue: string;
+}
+
+// Extensions recognised by the path of the script that reveals them.
+const knownExtensions = new Map<string, KnownExtension>([
+    ["/content/fido2-page-script.js", {
+        name: "Bitwarden",
+        fix: "Its passkey support loads this script from the extension into every https page. To stop it, turn off "
+            + "“Ask to save and use passkeys” under Settings → Notifications, then reinstall Bitwarden: the ID "
+            + "it has already shown stays the same until you do. No setting keeps passkeys and hides the ID.",
+        issue: "https://github.com/bitwarden/clients/issues/11875",
+    }],
+]);
+
+export function knownExtension(address: string): KnownExtension | null {
+    return knownExtensions.get(address.replace(/^[a-z-]+:\/\/[^/]*/, "")) ?? null;
+}
+
+// The recognised extensions among those that revealed an ID unique to the installation.
+export function knownInstallIdExtensions(result: ExtensionProbeResult): KnownExtension[] {
+    const found = new Set<KnownExtension>();
+    for (const address of [...result.hooks.flatMap(hook => hook.addresses), ...result.documentAddresses]) {
+        const extension = address.startsWith("moz-extension://") ? knownExtension(address) : null;
+        if (extension)
+            found.add(extension);
+    }
+    return [...found];
+}
+
 export function classifyStack(stack: string | null): {status: HookStatus; addresses: string[]} {
     if (stack === null)
         return {status: "unread", addresses: []};

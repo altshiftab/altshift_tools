@@ -8,6 +8,8 @@ import {
     extensionAddresses,
     extensionSignals,
     installIds,
+    knownExtension,
+    knownInstallIdExtensions,
     probeHook,
     runExtensionProbe,
     type HookProbe,
@@ -69,6 +71,40 @@ test("installIds", () => {
 
     for (const testCase of testCases)
         assert.deepEqual(installIds(testCase.addresses), testCase.expected, testCase.name);
+});
+
+test("knownExtension", () => {
+    const testCases: {name: string; address: string; expected: string | null}[] = [
+        {name: "Bitwarden in Firefox", address: firefoxAddress, expected: "Bitwarden"},
+        {name: "Bitwarden in Chrome", address: chromeAddress, expected: "Bitwarden"},
+        {name: "an unknown script", address: `moz-extension://${firefoxId}/inject.js`, expected: null},
+        {name: "a bare origin", address: `moz-extension://${firefoxId}`, expected: null},
+        {name: "a path named like an Object property", address: `moz-extension://${firefoxId}/constructor`, expected: null},
+    ];
+
+    for (const testCase of testCases)
+        assert.equal(knownExtension(testCase.address)?.name ?? null, testCase.expected, testCase.name);
+});
+
+test("knownInstallIdExtensions", () => {
+    const result = (addresses: string[], documentAddresses: string[] = []) => ({
+        hooks: [
+            {name: "navigator.credentials.get", status: "exposed" as const, addresses},
+            {name: "navigator.credentials.create", status: "exposed" as const, addresses},
+        ],
+        documentAddresses,
+        installIds: installIds([...addresses, ...documentAddresses]),
+    });
+
+    const testCases: {name: string; result: ReturnType<typeof result>; expected: string[]}[] = [
+        {name: "Bitwarden in Firefox, once for both passkey probes", result: result([firefoxAddress]), expected: ["Bitwarden"]},
+        {name: "Bitwarden in Chrome reveals no install ID", result: result([chromeAddress]), expected: []},
+        {name: "an unknown extension's install ID", result: result([], [`moz-extension://${firefoxId}/inject.js`]), expected: []},
+        {name: "nothing revealed", result: result([]), expected: []},
+    ];
+
+    for (const testCase of testCases)
+        assert.deepEqual(knownInstallIdExtensions(testCase.result).map(extension => extension.name), testCase.expected, testCase.name);
 });
 
 test("classifyStack", () => {

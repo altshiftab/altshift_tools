@@ -9,6 +9,8 @@ import "@altshiftab/web_components/button";
 import {
     browserHookProbes,
     extensionSignals,
+    knownExtension,
+    knownInstallIdExtensions,
     runExtensionProbe,
     type ExtensionProbeResult,
     type HookStatus,
@@ -749,6 +751,13 @@ function distinctTag(count: number): string {
     return count === 1 ? "1 — stable" : `${count} — CHANGING`;
 }
 
+function namedAddresses(addresses: string[]): string {
+    return addresses.map(address => {
+        const extension = knownExtension(address);
+        return extension ? `${address} (${extension.name})` : address;
+    }).join(" ");
+}
+
 const hookStatusLabels: Record<HookStatus, string> = {
     unread: "argument not read — inconclusive",
     clean: "no extension code in the call path",
@@ -826,6 +835,10 @@ export default class FingerprintContent extends LitElement {
 
             .key {
                 white-space: nowrap;
+            }
+
+            a {
+                color: var(--text-color);
             }
 
             details > summary {
@@ -1223,20 +1236,26 @@ export default class FingerprintContent extends LitElement {
                 there the address only says which extension is installed.
             </p>
             ${verdict}
+            ${extensions ? knownInstallIdExtensions(extensions).map(extension => html`
+                <p>
+                    <strong>${extension.name}:</strong> ${extension.fix}
+                    <a href=${extension.issue} rel="noreferrer">${extension.name}’s issue</a> tracks a fix.
+                </p>
+            `) : nothing}
             <table>
                 <tr><th>Probe</th><th>Result</th></tr>
                 ${extensions?.hooks.map(hook => html`
                     <tr>
                         <td class="key">${hook.name}</td>
                         <td class=${hook.status === "exposed" || hook.status === "hidden" ? "changed" : ""}>
-                            ${hookStatusLabels[hook.status]}${hook.addresses.length ? html`<br>${hook.addresses.join(" ")}` : nothing}
+                            ${hookStatusLabels[hook.status]}${hook.addresses.length ? html`<br>${namedAddresses(hook.addresses)}` : nothing}
                         </td>
                     </tr>
                 `) ?? nothing}
                 <tr>
                     <td class="key">Page elements and loaded resources</td>
                     <td class=${extensions?.documentAddresses.length ? "changed" : ""}>
-                        ${extensions ? (extensions.documentAddresses.join(" ") || "no extension addresses") : "…"}
+                        ${extensions ? (namedAddresses(extensions.documentAddresses) || "no extension addresses") : "…"}
                     </td>
                 </tr>
             </table>
