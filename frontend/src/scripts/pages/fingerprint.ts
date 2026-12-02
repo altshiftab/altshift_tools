@@ -6,6 +6,14 @@ import {getFingerprint, getFingerprintData} from "@thumbmarkjs/thumbmarkjs";
 
 import "@altshiftab/web_components/button";
 
+import {
+    browserHookProbes,
+    extensionSignals,
+    runExtensionProbe,
+    type ExtensionProbeResult,
+    type HookStatus,
+} from "../lib/extension_probe.ts";
+
 const historyStorageKey = "fp-full-history";
 const consentStorageKey = "fp-consent";
 
@@ -68,6 +76,7 @@ interface ProbeResult {
     audio: SurfaceResult;
     lies: string[];
     trust: number;
+    extensions: ExtensionProbeResult;
     loads: number;
     changed: [string, string[]][];
     stable: [string, string][];
@@ -740,6 +749,13 @@ function distinctTag(count: number): string {
     return count === 1 ? "1 — stable" : `${count} — CHANGING`;
 }
 
+const hookStatusLabels: Record<HookStatus, string> = {
+    unread: "argument not read — inconclusive",
+    clean: "no extension code in the call path",
+    hidden: "replaced by an extension (the browser hides which)",
+    exposed: "replaced by an extension that reveals its address",
+};
+
 @customElement("fingerprint-content")
 export default class FingerprintContent extends LitElement {
     @state()
@@ -1011,6 +1027,11 @@ export default class FingerprintContent extends LitElement {
                 storageQuotaRaw(),
             ]);
         const creep = await creepProbe();
+        const extensions = await runExtensionProbe(
+            browserHookProbes(),
+            document,
+            performance.getEntriesByType("resource").map(entry => entry.name),
+        );
 
         const sdkSignals: SignalMap = {
             webglUnmasked: webgl.unmaskedVendor || webgl.unmaskedRenderer
@@ -1034,6 +1055,8 @@ export default class FingerprintContent extends LitElement {
             currentMap[`sdk.${key}`] = value;
         for (const [key, value] of Object.entries(creep.signals))
             currentMap[`creep.${key}`] = value;
+        for (const [key, value] of Object.entries(extensionSignals(extensions)))
+            currentMap[`ext.${key}`] = token(value);
 
         const canonical = (map: SignalMap): string =>
             Object.keys(map).sort().map(key => `${key}=${map[key]}`).join("~");
@@ -1087,6 +1110,7 @@ export default class FingerprintContent extends LitElement {
             audio: {hash: audioHash, distinct: audioDistinct},
             lies: creep.lies,
             trust: creep.trust,
+            extensions,
             loads: history.loads,
             changed,
             stable,
@@ -1169,6 +1193,56 @@ export default class FingerprintContent extends LitElement {
         `;
     }
 
+    private _renderExtensions() {
+        const extensions = this._result?.extensions;
+        const exposedElsewhere = extensions
+            ? [...extensions.hooks.flatMap(hook => hook.addresses), ...extensions.documentAddresses]
+                .filter(address => !address.startsWith("moz-extension://"))
+            : [];
+
+        let verdict: unknown = "…";
+        if (extensions && extensions.installIds.length > 0)
+            verdict = html`
+                <p class="changed">
+                    Extension ID${extensions.installIds.length > 1 ? "s" : ""} unique to this installation:
+                    ${extensions.installIds.join(", ")}. Every site can read the same value, so it identifies
+                    this browser across sites, VPNs and cleared cookies, until the extension is reinstalled.
+                </p>
+            `;
+        else if (extensions && exposedElsewhere.length > 0)
+            verdict = html`<p>Extensions reveal their address, which names the extension but is shared by all its users.</p>`;
+        else if (extensions)
+            verdict = html`<p class="stable">No extension revealed its address to this page.</p>`;
+
+        return html`
+            <h2>Extensions that reveal themselves</h2>
+            <p>
+                Firefox names each installed extension by a random ID it keeps until the extension is reinstalled.
+                An extension that puts its own address into a page — in an element, or in the stack of a
+                function it has replaced — hands that ID to every site. Chrome uses one ID per extension, so
+                there the address only says which extension is installed.
+            </p>
+            ${verdict}
+            <table>
+                <tr><th>Probe</th><th>Result</th></tr>
+                ${extensions?.hooks.map(hook => html`
+                    <tr>
+                        <td class="key">${hook.name}</td>
+                        <td class=${hook.status === "exposed" || hook.status === "hidden" ? "changed" : ""}>
+                            ${hookStatusLabels[hook.status]}${hook.addresses.length ? html`<br>${hook.addresses.join(" ")}` : nothing}
+                        </td>
+                    </tr>
+                `) ?? nothing}
+                <tr>
+                    <td class="key">Page elements and loaded resources</td>
+                    <td class=${extensions?.documentAddresses.length ? "changed" : ""}>
+                        ${extensions ? (extensions.documentAddresses.join(" ") || "no extension addresses") : "…"}
+                    </td>
+                </tr>
+            </table>
+        `;
+    }
+
     private _renderDiff() {
         const diff = this._diff;
         if (!diff)
@@ -1213,6 +1287,11 @@ export default class FingerprintContent extends LitElement {
                     <li>Canvas, WebGL (including the unmasked GPU) and AudioContext rendering</li>
                     <li>WebRTC candidates, media devices and installed speech voices</li>
                     <li>User-Agent client hints, screen geometry, locale, permissions, battery and storage estimates</li>
+                    <li>
+                        Whether browser extensions have replaced common functions, among them the passkey API
+                        (called with a request that cancels itself, so no prompt appears), and the extension
+                        addresses they reveal — which in Firefox are unique to your installation
+                    </li>
                     <li>The FingerprintJS and Thumbmark libraries (open source, run locally in your browser)</li>
                 </ul>
                 <p>
@@ -1311,6 +1390,8 @@ export default class FingerprintContent extends LitElement {
                     </td>
                 </tr>
             </table>
+
+            ${this._renderExtensions()}
 
             <h2>Per-surface hashes</h2>
             <table>
