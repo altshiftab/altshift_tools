@@ -9,11 +9,18 @@ import "@altshiftab/web_components/button";
 import {
     browserHookProbes,
     extensionSignals,
+    installIds,
     knownExtension,
     knownInstallIdExtensions,
+    knownMessageExtension,
     runExtensionProbe,
+    submitTestLogin,
+    watchExtensionMessages,
+    type ExtensionMessage,
     type ExtensionProbeResult,
     type HookStatus,
+    type KnownExtension,
+    type TestLoginForm,
 } from "../lib/extension_probe.ts";
 
 const historyStorageKey = "fp-full-history";
@@ -758,6 +765,32 @@ function namedAddresses(addresses: string[]): string {
     }).join(" ");
 }
 
+function describeMessages(messages: ExtensionMessage[]): string {
+    const distinct = [...new Map(messages.map(message => [`${message.origin} ${message.command}`, message])).values()];
+    return distinct.map(({origin, command}) => {
+        const extension = knownMessageExtension(command);
+        return `${origin}${command ? ` (“${command}”${extension ? `, ${extension.name}` : ""})` : ""}`;
+    }).join(" ");
+}
+
+// A login form in the component's light DOM, shown through its "login-check" slot: password managers look for forms in the document, not inside a shadow root.
+function createTestLoginForm(host: HTMLElement): TestLoginForm {
+    const form = document.createElement("form");
+    form.slot = "login-check";
+    form.method = "post";
+    form.addEventListener("submit", event => event.preventDefault());
+    const username = Object.assign(document.createElement("input"), {type: "email", name: "username", autocomplete: "username", placeholder: "Made-up user name"});
+    const password = Object.assign(document.createElement("input"), {type: "password", name: "password", autocomplete: "current-password", placeholder: "Made-up password"});
+    const submit = Object.assign(document.createElement("button"), {type: "submit", textContent: "Log in"});
+    form.append(username, password, submit);
+    host.append(form);
+    return {form, username, password};
+}
+
+const sleep = (milliseconds: number) => new Promise(resolve => setTimeout(resolve, milliseconds));
+
+type LoginCheck = {state: "idle"} | {state: "running"} | {state: "done"; messages: ExtensionMessage[]};
+
 const hookStatusLabels: Record<HookStatus, string> = {
     unread: "argument not read — inconclusive",
     clean: "no extension code in the call path",
@@ -775,6 +808,16 @@ export default class FingerprintContent extends LitElement {
 
     @state()
     private _diff: DiffResult | null = null;
+
+    @state()
+    private _extensionMessages: ExtensionMessage[] = [];
+
+    @state()
+    private _loginCheck: LoginCheck = {state: "idle"};
+
+    private _stopWatchingMessages: (() => void) | null = null;
+
+    private _testLogin: TestLoginForm | null = null;
 
     @query(".snapshot-input")
     private _snapshotInputTextarea!: HTMLTextAreaElement;
@@ -930,6 +973,13 @@ export default class FingerprintContent extends LitElement {
         .loads-row p {
             margin: 0;
         }
+
+        ::slotted(form) {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.5rem;
+            margin-block: 0.5rem;
+        }
     `;
 
     firstUpdated() {
@@ -949,7 +999,16 @@ export default class FingerprintContent extends LitElement {
         }
     }
 
+    disconnectedCallback() {
+        super.disconnectedCallback();
+        this._stopWatchingMessages?.();
+        this._stopWatchingMessages = null;
+    }
+
     private _runProbe(): void {
+        this._stopWatchingMessages ??= watchExtensionMessages(window, message => {
+            this._extensionMessages = [...this._extensionMessages, message];
+        });
         this._probe().catch((error: unknown) => {
             throw new Error(`The fingerprint probe failed: ${errorMessage(error)}`);
         });
@@ -965,6 +1024,24 @@ export default class FingerprintContent extends LitElement {
     private _decline = () => {
         // Declining reads nothing and writes nothing to the device.
         this._consent = "declined";
+    };
+
+    // Submits a made-up login the way any page's script could, and collects what extension frames tell the page meanwhile.
+    private _checkLoginPrompt = async () => {
+        if (this._loginCheck.state === "running")
+            return;
+        this._loginCheck = {state: "running"};
+        const before = this._extensionMessages.length;
+        try {
+            if (!this._testLogin) {
+                this._testLogin = createTestLoginForm(this);
+                await sleep(1500); // password managers find a new form when they next scan the page
+            }
+            await submitTestLogin(this._testLogin, {username: "fingerprint-check@example.invalid", password: `made-up-${crypto.randomUUID()}`});
+            await sleep(5000);
+        } finally {
+            this._loginCheck = {state: "done", messages: this._extensionMessages.slice(before)};
+        }
     };
 
     private _reconsider = () => {
@@ -1208,21 +1285,28 @@ export default class FingerprintContent extends LitElement {
 
     private _renderExtensions() {
         const extensions = this._result?.extensions;
-        const exposedElsewhere = extensions
-            ? [...extensions.hooks.flatMap(hook => hook.addresses), ...extensions.documentAddresses]
-                .filter(address => !address.startsWith("moz-extension://"))
-            : [];
+        const messages = this._extensionMessages;
+        const messageOrigins = messages.map(message => message.origin);
+        const ids = [...new Set([...(extensions?.installIds ?? []), ...installIds(messageOrigins)])];
+        const exposedElsewhere = [...(extensions?.hooks.flatMap(hook => hook.addresses) ?? []), ...(extensions?.documentAddresses ?? []), ...messageOrigins]
+            .filter(address => !address.startsWith("moz-extension://"));
+        const known = new Set<KnownExtension>(extensions ? knownInstallIdExtensions(extensions) : []);
+        for (const message of messages) {
+            const extension = message.origin.startsWith("moz-extension://") ? knownMessageExtension(message.command) : null;
+            if (extension)
+                known.add(extension);
+        }
 
         let verdict: unknown = "…";
-        if (extensions && extensions.installIds.length > 0)
+        if (ids.length > 0)
             verdict = html`
                 <p class="changed">
-                    Extension ID${extensions.installIds.length > 1 ? "s" : ""} unique to this installation:
-                    ${extensions.installIds.join(", ")}. Every site can read the same value, so it identifies
+                    Extension ID${ids.length > 1 ? "s" : ""} unique to this installation:
+                    ${ids.join(", ")}. Every site can read the same value, so it identifies
                     this browser across sites, VPNs and cleared cookies, until the extension is reinstalled.
                 </p>
             `;
-        else if (extensions && exposedElsewhere.length > 0)
+        else if (exposedElsewhere.length > 0)
             verdict = html`<p>Extensions reveal their address, which names the extension but is shared by all its users.</p>`;
         else if (extensions)
             verdict = html`<p class="stable">No extension revealed its address to this page.</p>`;
@@ -1231,17 +1315,17 @@ export default class FingerprintContent extends LitElement {
             <h2>Extensions that reveal themselves</h2>
             <p>
                 Firefox names each installed extension by a random ID it keeps until the extension is reinstalled.
-                An extension that puts its own address into a page — in an element, or in the stack of a
-                function it has replaced — hands that ID to every site. Chrome uses one ID per extension, so
+                An extension that puts its own address into a page — in an element, in the stack of a
+                function it has replaced, or as the sender of a message — hands that ID to every site. Chrome uses one ID per extension, so
                 there the address only says which extension is installed.
             </p>
             ${verdict}
-            ${extensions ? knownInstallIdExtensions(extensions).map(extension => html`
+            ${[...known].map(extension => html`
                 <p>
                     <strong>${extension.name}:</strong> ${extension.fix}
-                    <a href=${extension.issue} rel="noreferrer">${extension.name}’s issue</a> tracks a fix.
+                    ${extension.issue ? html`<a href=${extension.issue} rel="noreferrer">${extension.name}’s issue</a> tracks a fix.` : nothing}
                 </p>
-            `) : nothing}
+            `)}
             <table>
                 <tr><th>Probe</th><th>Result</th></tr>
                 ${extensions?.hooks.map(hook => html`
@@ -1258,7 +1342,48 @@ export default class FingerprintContent extends LitElement {
                         ${extensions ? (namedAddresses(extensions.documentAddresses) || "no extension addresses") : "…"}
                     </td>
                 </tr>
+                <tr>
+                    <td class="key">Messages from extension frames</td>
+                    <td class=${messages.length ? "changed" : ""}>${describeMessages(messages) || "none so far"}</td>
+                </tr>
             </table>
+            ${this._renderLoginCheck()}
+        `;
+    }
+
+    private _renderLoginCheck() {
+        const check = this._loginCheck;
+        let outcome: unknown = nothing;
+        if (check.state === "running")
+            outcome = html`<p>Submitted; waiting for a password manager’s prompt…</p>`;
+        else if (check.state === "done" && check.messages.length > 0)
+            outcome = html`
+                <p class="changed">
+                    While its prompt opened, an extension frame told this page its address: ${describeMessages(check.messages)}.
+                    The page did nothing a script on any site could not: it filled in and submitted the form itself.
+                </p>
+            `;
+        else if (check.state === "done")
+            outcome = html`
+                <p class="stable">
+                    No extension frame sent this page a message. Either no password manager offered to save the
+                    login, or its prompt keeps its address to itself.
+                </p>
+            `;
+
+        return html`
+            <h3>A password manager’s save prompt</h3>
+            <p>
+                Some password managers open their offer to save a login as a frame from the extension, and that frame
+                can tell the page the extension’s address as it opens. The button fills in a made-up login and submits
+                it, as any page’s own script could. The page cancels the submission, so nothing is sent anywhere. If
+                your password manager offers to save the login, dismiss it.
+            </p>
+            <slot name="login-check"></slot>
+            <altshift-button type="button" ?disabled=${check.state === "running"} @click=${this._checkLoginPrompt}>
+                Submit a made-up login
+            </altshift-button>
+            ${outcome}
         `;
     }
 
@@ -1309,7 +1434,9 @@ export default class FingerprintContent extends LitElement {
                     <li>
                         Whether browser extensions have replaced common functions, among them the passkey API
                         (called with a request that cancels itself, so no prompt appears), and the extension
-                        addresses they reveal — which in Firefox are unique to your installation
+                        addresses they reveal — which in Firefox are unique to your installation — including in
+                        messages their frames send this page. Only if you press its button, the page also submits a
+                        made-up login, to see whether a password manager’s save prompt does the same.
                     </li>
                     <li>The FingerprintJS and Thumbmark libraries (open source, run locally in your browser)</li>
                 </ul>

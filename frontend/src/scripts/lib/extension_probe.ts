@@ -52,7 +52,7 @@ export interface KnownExtension {
     name: string;
     // Why the extension reveals its install ID, and how to stop it.
     fix: string;
-    issue: string;
+    issue?: string;
 }
 
 // Extensions recognised by the path of the script that reveals them.
@@ -79,6 +79,63 @@ export function knownInstallIdExtensions(result: ExtensionProbeResult): KnownExt
             found.add(extension);
     }
     return [...found];
+}
+
+export interface ExtensionMessage {
+    origin: string;
+    command: string;
+}
+
+const extensionOriginPattern = /^(?:moz|chrome|safari-web)-extension:\/\/[^/]+$/;
+
+// Calls `onMessage` for each message an extension's frame posts to `target`. A message carries its sender's origin, which for an extension's frame is the extension's address, however hidden the frame itself is.
+export function watchExtensionMessages(target: EventTarget, onMessage: (message: ExtensionMessage) => void): () => void {
+    const listener = (event: Event) => {
+        const {origin, data} = event as MessageEvent;
+        if (!extensionOriginPattern.test(origin))
+            return;
+        const command = (data as {command?: unknown} | null)?.command;
+        onMessage({origin, command: typeof command === "string" ? command : ""});
+    };
+    target.addEventListener("message", listener);
+    return () => target.removeEventListener("message", listener);
+}
+
+// Extensions recognised by a command they post to the page.
+const knownMessageCommands = new Map<string, KnownExtension>([
+    ["initNotificationBar", {
+        name: "Bitwarden",
+        fix: "Its prompt to save or update a login is a frame from the extension, which sends this page a message "
+            + "carrying the extension’s address as it opens. To stop it, turn off “Ask to add login” and “Ask to update "
+            + "existing login” under Settings → Notifications, then reinstall Bitwarden: the ID it has already shown "
+            + "stays the same until you do.",
+    }],
+]);
+
+export function knownMessageExtension(command: string): KnownExtension | null {
+    return knownMessageCommands.get(command) ?? null;
+}
+
+export interface TestLoginForm {
+    form: HTMLFormElement;
+    username: HTMLInputElement;
+    password: HTMLInputElement;
+}
+
+// Fills in a login as typing would and submits it, so that a password manager reacts as it would to the user's own; the form's own submit listener keeps it from leaving the page.
+export async function submitTestLogin(
+    {form, username, password}: TestLoginForm,
+    credentials: {username: string; password: string},
+    settleMilliseconds = 300,
+): Promise<void> {
+    for (const [field, value] of [[username, credentials.username], [password, credentials.password]] as const) {
+        field.value = value;
+        field.dispatchEvent(new Event("input", {bubbles: true}));
+        field.dispatchEvent(new Event("change", {bubbles: true}));
+    }
+    // Password managers read typing through a short debounce.
+    await new Promise(resolve => setTimeout(resolve, settleMilliseconds));
+    form.requestSubmit();
 }
 
 export function classifyStack(stack: string | null): {status: HookStatus; addresses: string[]} {

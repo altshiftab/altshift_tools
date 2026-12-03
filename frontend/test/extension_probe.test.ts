@@ -10,10 +10,15 @@ import {
     installIds,
     knownExtension,
     knownInstallIdExtensions,
+    knownMessageExtension,
     probeHook,
     runExtensionProbe,
+    submitTestLogin,
+    watchExtensionMessages,
+    type ExtensionMessage,
     type HookProbe,
     type HookStatus,
+    type TestLoginForm,
 } from "../src/scripts/lib/extension_probe.ts";
 
 const firefoxAddress = "moz-extension://2a8012b6-330d-4135-aa4c-20d19e84f8b8/content/fido2-page-script.js";
@@ -105,6 +110,74 @@ test("knownInstallIdExtensions", () => {
 
     for (const testCase of testCases)
         assert.deepEqual(knownInstallIdExtensions(testCase.result).map(extension => extension.name), testCase.expected, testCase.name);
+});
+
+test("watchExtensionMessages", () => {
+    const bitwardenOrigin = `moz-extension://${firefoxId}`;
+    const testCases: {name: string; init: MessageEventInit; expected: ExtensionMessage[]}[] = [
+        {name: "Bitwarden's notification bar", init: {origin: bitwardenOrigin, data: {command: "initNotificationBar"}}, expected: [{origin: bitwardenOrigin, command: "initNotificationBar"}]},
+        {name: "a Chrome extension frame posting a string", init: {origin: "chrome-extension://abcdefghijklmnopabcdefghijklmnop", data: "ping"}, expected: [{origin: "chrome-extension://abcdefghijklmnopabcdefghijklmnop", command: ""}]},
+        {name: "an extension frame posting null", init: {origin: bitwardenOrigin, data: null}, expected: [{origin: bitwardenOrigin, command: ""}]},
+        {name: "a command that is not a string", init: {origin: bitwardenOrigin, data: {command: 7}}, expected: [{origin: bitwardenOrigin, command: ""}]},
+        {name: "the page's own origin", init: {origin: "https://tools.example.com", data: {command: "initNotificationBar"}}, expected: []},
+        {name: "an opaque origin", init: {origin: "null", data: {command: "initNotificationBar"}}, expected: []},
+        {name: "something shaped like an address, not an origin", init: {origin: `${bitwardenOrigin}/notification/bar.html`, data: {}}, expected: []},
+    ];
+
+    for (const testCase of testCases) {
+        const target = new EventTarget();
+        const seen: ExtensionMessage[] = [];
+        const stop = watchExtensionMessages(target, message => seen.push(message));
+        target.dispatchEvent(new MessageEvent("message", testCase.init));
+        stop();
+        target.dispatchEvent(new MessageEvent("message", testCase.init));
+        assert.deepEqual(seen, testCase.expected, testCase.name);
+    }
+});
+
+test("knownMessageExtension", () => {
+    const testCases: {name: string; command: string; expected: string | null}[] = [
+        {name: "Bitwarden's notification bar", command: "initNotificationBar", expected: "Bitwarden"},
+        {name: "no command", command: "", expected: null},
+        {name: "an unknown command", command: "ping", expected: null},
+        {name: "a command named like an Object property", command: "constructor", expected: null},
+    ];
+
+    for (const testCase of testCases)
+        assert.equal(knownMessageExtension(testCase.command)?.name ?? null, testCase.expected, testCase.name);
+});
+
+test("submitTestLogin", async () => {
+    // Stand-ins for the form and its fields that record, in order, what a password manager would see.
+    const log: string[] = [];
+    const field = (name: string) => ({
+        value: "",
+        dispatchEvent(event: Event) {
+            log.push(`${name} ${event.type} ${this.value} ${event.bubbles ? "bubbling" : "not bubbling"}`);
+            return true;
+        },
+    });
+    const testCases: {name: string; settleMilliseconds: number; credentials: {username: string; password: string}}[] = [
+        {name: "a made-up login", settleMilliseconds: 20, credentials: {username: "fingerprint-check@example.invalid", password: "made-up-1"}},
+        {name: "no wait", settleMilliseconds: 0, credentials: {username: "a@example.invalid", password: "b"}},
+    ];
+
+    for (const testCase of testCases) {
+        log.length = 0;
+        const form = {requestSubmit: () => log.push("submit")};
+        const login = {form, username: field("username"), password: field("password")} as unknown as TestLoginForm;
+        const submitted = submitTestLogin(login, testCase.credentials, testCase.settleMilliseconds);
+        assert.ok(!log.includes("submit"), `${testCase.name}: submits only after the settle time`);
+        await submitted;
+        const {username, password} = testCase.credentials;
+        assert.deepEqual(log, [
+            `username input ${username} bubbling`,
+            `username change ${username} bubbling`,
+            `password input ${password} bubbling`,
+            `password change ${password} bubbling`,
+            "submit",
+        ], testCase.name);
+    }
 });
 
 test("classifyStack", () => {
