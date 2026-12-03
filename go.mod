@@ -9,7 +9,7 @@ tool (
 
 require (
 	github.com/altshiftab/altshift_web_security v0.5.1
-	github.com/altshiftab/utils_go v1.145.0
+	github.com/altshiftab/utils_go v1.146.0
 )
 
 require (
