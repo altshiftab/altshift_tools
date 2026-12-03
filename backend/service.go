@@ -107,6 +107,7 @@ func main() {
 		)
 	}
 	endpoints = append(endpoints, httpHeadersAssetEndpoints...)
+	endpoints = append(endpoints, newFingerprintLoginCheckEndpoint())
 
 	httpService, err := altshiftService.New(
 		service_config.WithHost(domain),

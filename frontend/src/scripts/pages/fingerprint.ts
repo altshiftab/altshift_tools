@@ -13,11 +13,14 @@ import {
     knownExtension,
     knownInstallIdExtensions,
     knownMessageExtension,
+    knownShadowHostExtension,
     runExtensionProbe,
     submitTestLogin,
     watchExtensionMessages,
+    watchShadowHosts,
     type ExtensionMessage,
     type ExtensionProbeResult,
+    type ShadowHostFinding,
     type HookStatus,
     type KnownExtension,
     type TestLoginForm,
@@ -773,6 +776,14 @@ function describeMessages(messages: ExtensionMessage[]): string {
     }).join(" ");
 }
 
+function describeShadowHosts(findings: ShadowHostFinding[]): string {
+    const distinct = [...new Map(findings.flatMap(({host, addresses}) => addresses.map(address => [`${host} ${address}`, {host, address}] as const))).values()];
+    return distinct.map(({host, address}) => {
+        const extension = knownShadowHostExtension(host);
+        return `${address} (in <${host}>${extension ? `, ${extension.name}` : ""})`;
+    }).join(" ");
+}
+
 // A login form in the component's light DOM, shown through its "login-check" slot: password managers look for forms in the document, not inside a shadow root.
 function createTestLoginForm(host: HTMLElement): TestLoginForm {
     const form = document.createElement("form");
@@ -789,7 +800,20 @@ function createTestLoginForm(host: HTMLElement): TestLoginForm {
 
 const sleep = (milliseconds: number) => new Promise(resolve => setTimeout(resolve, milliseconds));
 
-type LoginCheck = {state: "idle"} | {state: "running"} | {state: "done"; messages: ExtensionMessage[]};
+type LoginCheck =
+    | {state: "idle"}
+    | {state: "running"}
+    | {state: "failed"; reason: string}
+    | {state: "done"; messages: ExtensionMessage[]; shadowHosts: ShadowHostFinding[]};
+
+// Where the save-prompt check posts its empty request; see the backend's fingerprint_endpoints.go.
+const loginCheckPath = "/fingerprint/login-check";
+
+async function postLoginCheck(): Promise<void> {
+    const response = await fetch(loginCheckPath, {method: "POST"});
+    if (!response.ok)
+        throw new Error(`this site answered ${response.status}`);
+}
 
 const hookStatusLabels: Record<HookStatus, string> = {
     unread: "argument not read — inconclusive",
@@ -813,9 +837,14 @@ export default class FingerprintContent extends LitElement {
     private _extensionMessages: ExtensionMessage[] = [];
 
     @state()
+    private _shadowHostFindings: ShadowHostFinding[] = [];
+
+    @state()
     private _loginCheck: LoginCheck = {state: "idle"};
 
     private _stopWatchingMessages: (() => void) | null = null;
+
+    private _stopWatchingShadowHosts: (() => void) | null = null;
 
     private _testLogin: TestLoginForm | null = null;
 
@@ -1003,11 +1032,16 @@ export default class FingerprintContent extends LitElement {
         super.disconnectedCallback();
         this._stopWatchingMessages?.();
         this._stopWatchingMessages = null;
+        this._stopWatchingShadowHosts?.();
+        this._stopWatchingShadowHosts = null;
     }
 
     private _runProbe(): void {
         this._stopWatchingMessages ??= watchExtensionMessages(window, message => {
             this._extensionMessages = [...this._extensionMessages, message];
+        });
+        this._stopWatchingShadowHosts ??= watchShadowHosts(customElements, HTMLElement, finding => {
+            this._shadowHostFindings = [...this._shadowHostFindings, finding];
         });
         this._probe().catch((error: unknown) => {
             throw new Error(`The fingerprint probe failed: ${errorMessage(error)}`);
@@ -1032,15 +1066,17 @@ export default class FingerprintContent extends LitElement {
             return;
         this._loginCheck = {state: "running"};
         const before = this._extensionMessages.length;
+        const shadowHostsBefore = this._shadowHostFindings.length;
         try {
             if (!this._testLogin) {
                 this._testLogin = createTestLoginForm(this);
                 await sleep(1500); // password managers find a new form when they next scan the page
             }
-            await submitTestLogin(this._testLogin, {username: "fingerprint-check@example.invalid", password: `made-up-${crypto.randomUUID()}`});
+            await submitTestLogin(this._testLogin, {username: "fingerprint-check@example.invalid", password: `made-up-${crypto.randomUUID()}`}, postLoginCheck);
             await sleep(5000);
-        } finally {
-            this._loginCheck = {state: "done", messages: this._extensionMessages.slice(before)};
+            this._loginCheck = {state: "done", messages: this._extensionMessages.slice(before), shadowHosts: this._shadowHostFindings.slice(shadowHostsBefore)};
+        } catch (error) {
+            this._loginCheck = {state: "failed", reason: errorMessage(error)};
         }
     };
 
@@ -1287,12 +1323,19 @@ export default class FingerprintContent extends LitElement {
         const extensions = this._result?.extensions;
         const messages = this._extensionMessages;
         const messageOrigins = messages.map(message => message.origin);
-        const ids = [...new Set([...(extensions?.installIds ?? []), ...installIds(messageOrigins)])];
-        const exposedElsewhere = [...(extensions?.hooks.flatMap(hook => hook.addresses) ?? []), ...(extensions?.documentAddresses ?? []), ...messageOrigins]
+        const shadowHosts = this._shadowHostFindings;
+        const shadowHostAddresses = shadowHosts.flatMap(finding => finding.addresses);
+        const ids = [...new Set([...(extensions?.installIds ?? []), ...installIds([...messageOrigins, ...shadowHostAddresses])])];
+        const exposedElsewhere = [...(extensions?.hooks.flatMap(hook => hook.addresses) ?? []), ...(extensions?.documentAddresses ?? []), ...messageOrigins, ...shadowHostAddresses]
             .filter(address => !address.startsWith("moz-extension://"));
         const known = new Set<KnownExtension>(extensions ? knownInstallIdExtensions(extensions) : []);
         for (const message of messages) {
             const extension = message.origin.startsWith("moz-extension://") ? knownMessageExtension(message.command) : null;
+            if (extension)
+                known.add(extension);
+        }
+        for (const finding of shadowHosts) {
+            const extension = finding.addresses.some(address => address.startsWith("moz-extension://")) ? knownShadowHostExtension(finding.host) : null;
             if (extension)
                 known.add(extension);
         }
@@ -1315,8 +1358,9 @@ export default class FingerprintContent extends LitElement {
             <h2>Extensions that reveal themselves</h2>
             <p>
                 Firefox names each installed extension by a random ID it keeps until the extension is reinstalled.
-                An extension that puts its own address into a page — in an element, in the stack of a
-                function it has replaced, or as the sender of a message — hands that ID to every site. Chrome uses one ID per extension, so
+                An extension that puts its own address into a page — in an element, even one it hides in a
+                closed shadow root, in the stack of a function it has replaced, or as the sender of a message — hands
+                that ID to every site. Chrome uses one ID per extension, so
                 there the address only says which extension is installed.
             </p>
             ${verdict}
@@ -1346,6 +1390,10 @@ export default class FingerprintContent extends LitElement {
                     <td class="key">Messages from extension frames</td>
                     <td class=${messages.length ? "changed" : ""}>${describeMessages(messages) || "none so far"}</td>
                 </tr>
+                <tr>
+                    <td class="key">Closed shadow roots in elements the page defined first</td>
+                    <td class=${shadowHosts.length ? "changed" : ""}>${describeShadowHosts(shadowHosts) || "none so far"}</td>
+                </tr>
             </table>
             ${this._renderLoginCheck()}
         `;
@@ -1356,28 +1404,39 @@ export default class FingerprintContent extends LitElement {
         let outcome: unknown = nothing;
         if (check.state === "running")
             outcome = html`<p>Submitted; waiting for a password manager’s prompt…</p>`;
-        else if (check.state === "done" && check.messages.length > 0)
+        else if (check.state === "failed")
+            outcome = html`
+                <p>
+                    The check did not finish (${check.reason}), so a password manager may have had nothing to react
+                    to. Try again.
+                </p>
+            `;
+        else if (check.state === "done" && (check.messages.length > 0 || check.shadowHosts.length > 0))
             outcome = html`
                 <p class="changed">
-                    While its prompt opened, an extension frame told this page its address: ${describeMessages(check.messages)}.
+                    While its prompt opened, the page read the extension’s address.
+                    ${check.messages.length > 0 ? html`An extension frame sent it in a message: ${describeMessages(check.messages)}.` : nothing}
+                    ${check.shadowHosts.length > 0 ? html`The prompt sat in an element whose name the page had defined first, so the page opened its closed shadow root: ${describeShadowHosts(check.shadowHosts)}.` : nothing}
                     The page did nothing a script on any site could not: it filled in and submitted the form itself.
                 </p>
             `;
         else if (check.state === "done")
             outcome = html`
                 <p class="stable">
-                    No extension frame sent this page a message. Either no password manager offered to save the
-                    login, or its prompt keeps its address to itself.
+                    The page read no extension address. Either no password manager offered to save the login, or its
+                    prompt keeps its address to itself.
                 </p>
             `;
 
         return html`
             <h3>A password manager’s save prompt</h3>
             <p>
-                Some password managers open their offer to save a login as a frame from the extension, and that frame
-                can tell the page the extension’s address as it opens. The button fills in a made-up login and submits
-                it, as any page’s own script could. The page cancels the submission, so nothing is sent anywhere. If
-                your password manager offers to save the login, dismiss it.
+                Some password managers open their offer to save a login as a frame from the extension. That frame can
+                tell the page the extension’s address as it opens, and the element holding it can let the page look
+                inside, however closed its shadow root. The button fills in a made-up login and submits
+                it, as any page’s own script could. The page cancels the submission, and then sends this site an empty
+                request, as a single-page app’s login would: Bitwarden offers to save only once one succeeds. The
+                made-up login is sent nowhere. If your password manager offers to save it, dismiss the offer.
             </p>
             <slot name="login-check"></slot>
             <altshift-button type="button" ?disabled=${check.state === "running"} @click=${this._checkLoginPrompt}>
@@ -1435,13 +1494,16 @@ export default class FingerprintContent extends LitElement {
                         Whether browser extensions have replaced common functions, among them the passkey API
                         (called with a request that cancels itself, so no prompt appears), and the extension
                         addresses they reveal — which in Firefox are unique to your installation — including in
-                        messages their frames send this page. Only if you press its button, the page also submits a
-                        made-up login, to see whether a password manager’s save prompt does the same.
+                        messages their frames send this page and in elements they create under a name this page
+                        defined first. Only if you press its button, the page also submits a
+                        made-up login, to see whether a password manager’s save prompt does the same; it then sends
+                        this site an empty request, which carries nothing from the form or the device.
                     </li>
                     <li>The FingerprintJS and Thumbmark libraries (open source, run locally in your browser)</li>
                 </ul>
                 <p>
-                    Everything stays in your browser — <strong>nothing is sent to any server</strong>. A
+                    Everything stays in your browser — <strong>nothing is sent to any server</strong>, the login
+                    check’s empty request aside. A
                     history is kept locally (in <code>localStorage</code>) so the tool can show whether your
                     fingerprint stays stable across loads; “Reset” erases it.
                 </p>

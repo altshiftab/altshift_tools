@@ -116,16 +116,67 @@ export function knownMessageExtension(command: string): KnownExtension | null {
     return knownMessageCommands.get(command) ?? null;
 }
 
+// The extension addresses inside an element an extension created under a name the page had defined first.
+export interface ShadowHostFinding {
+    host: string;
+    addresses: string[];
+}
+
+// Extensions recognised by the tag name of an element they keep a closed shadow root on.
+const knownShadowHosts = new Map<string, KnownExtension>([
+    ["bit-notification-bar-root", {
+        name: "Bitwarden",
+        fix: "Its prompt to save or update a login sits in a closed shadow root on an element of this name. A page that "
+            + "defines the name before the prompt opens builds that element from its own code, and can then open the "
+            + "shadow root and read the prompt’s address. To stop it, turn off “Ask to add login” and “Ask to update "
+            + "existing login” under Settings → Notifications, then reinstall Bitwarden: the ID it has already shown "
+            + "stays the same until you do.",
+    }],
+]);
+
+export function knownShadowHostExtension(host: string): KnownExtension | null {
+    return knownShadowHosts.get(host) ?? null;
+}
+
+const shadowHostListeners = new Set<(finding: ShadowHostFinding) => void>();
+
+// Defines each known host name not yet defined, so that an extension creating such an element builds it from this page's class. The class takes the element's ElementInternals, which reach the shadow root the extension attaches however closed, and reports the extension addresses in it once the element is in the document. A name can be defined once per page, so every watcher shares the definitions.
+export function watchShadowHosts(
+    registry: Pick<CustomElementRegistry, "get" | "define">,
+    base: typeof HTMLElement,
+    onFinding: (finding: ShadowHostFinding) => void,
+): () => void {
+    for (const host of knownShadowHosts.keys()) {
+        if (registry.get(host) !== undefined)
+            continue;
+        registry.define(host, class extends base {
+            readonly #internals = this.attachInternals();
+
+            connectedCallback(): void {
+                const root = this.#internals.shadowRoot;
+                const addresses = root ? extensionAddresses(documentText(root).join("\n")) : [];
+                if (addresses.length === 0)
+                    return;
+                for (const listener of shadowHostListeners)
+                    listener({host, addresses});
+            }
+        });
+    }
+    shadowHostListeners.add(onFinding);
+    return () => shadowHostListeners.delete(onFinding);
+}
+
 export interface TestLoginForm {
     form: HTMLFormElement;
     username: HTMLInputElement;
     password: HTMLInputElement;
 }
 
-// Fills in a login as typing would and submits it, so that a password manager reacts as it would to the user's own; the form's own submit listener keeps it from leaving the page.
+// Fills in a login as typing would and submits it, so that a password manager reacts as it would to the user's own; the form's own submit listener keeps it from leaving the page. Then `followUp` sends the request a single-page app's login would: Bitwarden offers to save a login a script filled in only once a POST from the page succeeds after the submission.
 export async function submitTestLogin(
     {form, username, password}: TestLoginForm,
     credentials: {username: string; password: string},
+    followUp: () => Promise<void>,
     settleMilliseconds = 300,
 ): Promise<void> {
     for (const [field, value] of [[username, credentials.username], [password, credentials.password]] as const) {
@@ -136,6 +187,7 @@ export async function submitTestLogin(
     // Password managers read typing through a short debounce.
     await new Promise(resolve => setTimeout(resolve, settleMilliseconds));
     form.requestSubmit();
+    await followUp();
 }
 
 export function classifyStack(stack: string | null): {status: HookStatus; addresses: string[]} {

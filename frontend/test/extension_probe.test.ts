@@ -11,13 +11,16 @@ import {
     knownExtension,
     knownInstallIdExtensions,
     knownMessageExtension,
+    knownShadowHostExtension,
     probeHook,
     runExtensionProbe,
     submitTestLogin,
     watchExtensionMessages,
+    watchShadowHosts,
     type ExtensionMessage,
     type HookProbe,
     type HookStatus,
+    type ShadowHostFinding,
     type TestLoginForm,
 } from "../src/scripts/lib/extension_probe.ts";
 
@@ -166,7 +169,9 @@ test("submitTestLogin", async () => {
         log.length = 0;
         const form = {requestSubmit: () => log.push("submit")};
         const login = {form, username: field("username"), password: field("password")} as unknown as TestLoginForm;
-        const submitted = submitTestLogin(login, testCase.credentials, testCase.settleMilliseconds);
+        const submitted = submitTestLogin(login, testCase.credentials, async () => {
+            log.push("follow-up request");
+        }, testCase.settleMilliseconds);
         assert.ok(!log.includes("submit"), `${testCase.name}: submits only after the settle time`);
         await submitted;
         const {username, password} = testCase.credentials;
@@ -176,6 +181,7 @@ test("submitTestLogin", async () => {
             `password input ${password} bubbling`,
             `password change ${password} bubbling`,
             "submit",
+            "follow-up request",
         ], testCase.name);
     }
 });
@@ -315,4 +321,82 @@ test("runExtensionProbe", async () => {
 
     const clean = await runExtensionProbe([{name: "navigator.credentials.get", invoke: trap => trap()}], fakeRoot() as unknown as ParentNode, []);
     assert.deepEqual(extensionSignals(clean), {"hook.navigator.credentials.get": "clean", "document": "none", "installIds": "none"}, "nothing to find");
+});
+
+// A host element as the browser makes one for a defined name: ElementInternals that see the shadow root the creator attaches, however closed.
+class FakeHostElement {
+    attached: FakeRoot | null = null;
+
+    attachInternals(): {readonly shadowRoot: FakeRoot | null} {
+        const element = this;
+        return {
+            get shadowRoot() {
+                return element.attached;
+            },
+        };
+    }
+
+    attachShadow(root: FakeRoot): FakeRoot {
+        this.attached = root;
+        return root;
+    }
+}
+
+type HostClass = new () => FakeHostElement & {connectedCallback(): void};
+
+class FakeRegistry {
+    readonly definitions = new Map<string, unknown>();
+
+    get(name: string): unknown {
+        return this.definitions.get(name);
+    }
+
+    define(name: string, constructor: unknown): void {
+        assert.ok(!this.definitions.has(name), `${name} defined twice`);
+        this.definitions.set(name, constructor);
+    }
+}
+
+test("watchShadowHosts", () => {
+    const barAddress = `moz-extension://${firefoxId}/notification/bar.html?parentOrigin=https%3A%2F%2Ftools.example.com`;
+    const host = "bit-notification-bar-root";
+    const testCases: {name: string; definedByPage?: boolean; root: FakeRoot | null; stopFirst?: boolean; expected: ShadowHostFinding[]}[] = [
+        {
+            name: "Bitwarden's save prompt in its closed shadow root",
+            root: fakeRoot(fakeElement("DIV", {id: "bit-notification-bar"}), fakeElement("IFRAME", {id: "bit-notification-bar-iframe", src: barAddress})),
+            expected: [{host, addresses: [barAddress]}],
+        },
+        {name: "an element with no shadow root", root: null, expected: []},
+        {name: "a shadow root with no extension address", root: fakeRoot(fakeElement("IFRAME", {src: "https://tools.example.com/frame"})), expected: []},
+        {name: "a name the page had already defined", definedByPage: true, root: fakeRoot(fakeElement("IFRAME", {src: barAddress})), expected: []},
+        {name: "a watcher that has stopped", stopFirst: true, root: fakeRoot(fakeElement("IFRAME", {src: barAddress})), expected: []},
+    ];
+
+    for (const testCase of testCases) {
+        const registry = new FakeRegistry();
+        if (testCase.definedByPage)
+            registry.define(host, class extends FakeHostElement { connectedCallback(): void {} });
+        const seen: ShadowHostFinding[] = [];
+        const stop = watchShadowHosts(registry as unknown as CustomElementRegistry, FakeHostElement as unknown as typeof HTMLElement, finding => seen.push(finding));
+        if (testCase.stopFirst)
+            stop();
+        // As Bitwarden does: create the element, attach its closed shadow root with the frame in it, put it in the document.
+        const element = new (registry.get(host) as HostClass)();
+        if (testCase.root)
+            element.attachShadow(testCase.root);
+        element.connectedCallback();
+        stop();
+        assert.deepEqual(seen, testCase.expected, testCase.name);
+    }
+});
+
+test("knownShadowHostExtension", () => {
+    const testCases: {name: string; host: string; expected: string | null}[] = [
+        {name: "Bitwarden's save prompt", host: "bit-notification-bar-root", expected: "Bitwarden"},
+        {name: "an unknown element", host: "my-element", expected: null},
+        {name: "a name like an Object property", host: "constructor", expected: null},
+    ];
+
+    for (const testCase of testCases)
+        assert.equal(knownShadowHostExtension(testCase.host)?.name ?? null, testCase.expected, testCase.name);
 });
