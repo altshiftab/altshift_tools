@@ -4,3 +4,5 @@
 !go.sum
 # Built by the Makefile and embedded: the /http-headers worker, its runtime glue and the module.
 !http_headers_assets
+# Written by cmd/names_data and compressed by the Makefile: the /namn page's name statistics.
+!names_assets

@@ -41,7 +41,7 @@ const (
 
 // spaRoutes are the routes the frontend routes on its own. The document is served at each of them
 // and at no root: there is no page at "/".
-var spaRoutes = []string{"/str", "/fingerprint", "/http-headers", "/privacy-policy"}
+var spaRoutes = []string{"/str", "/fingerprint", "/http-headers", "/namn", "/privacy-policy"}
 
 // toolEndpoints are the endpoints the service serves: what is built, with the document that would
 // be served at "/" served at the tool routes instead.
@@ -107,6 +107,15 @@ func main() {
 		)
 	}
 	endpoints = append(endpoints, httpHeadersAssetEndpoints...)
+
+	namesAssetEndpoints, err := newNamesAssetEndpoints(namesAssets)
+	if err != nil {
+		logger.FatalWithExitingMessage(
+			"An error occurred when making the names asset endpoints.",
+			altshiftErrors.New(fmt.Errorf("new names asset endpoints: %w", err)),
+		)
+	}
+	endpoints = append(endpoints, namesAssetEndpoints...)
 	endpoints = append(endpoints, newFingerprintLoginCheckEndpoint())
 
 	httpService, err := altshiftService.New(

@@ -10,4 +10,10 @@
 !/fingerprint_endpoints_test.go
 !/http_headers_assets.go
 !/http_headers_assets_test.go
+!/names_assets.go
+!/names_assets_test.go
+!/precompressed_assets.go
+# The name statistics cmd/names_data writes; the Makefile builds their encodings.
+!/names_assets
+!/names_assets/names.txt
 !/static_content_endpoints.go

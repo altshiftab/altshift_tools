@@ -39,3 +39,23 @@ body > header {
         }
     }
 }
+
+/* The /namn page's two series, women and men, by theme: the brand orange and a blue, checked as a pair
+   for colour vision deficiencies and for 3:1 against each theme's background (#E1DEDE, #252525). The
+   orange is a step darker on the light background to keep that contrast. */
+html {
+    --names-female: #C05B0C;
+    --names-male: #2A78D6;
+}
+
+html.dark {
+    --names-female: #E26C0F;
+    --names-male: #3987E5;
+}
+
+html:not(.dark):not(.light) {
+    @media (prefers-color-scheme: dark) {
+        --names-female: #E26C0F;
+        --names-male: #3987E5;
+    }
+}

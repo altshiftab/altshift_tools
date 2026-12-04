@@ -1,6 +1,6 @@
 .DEFAULT_GOAL := all
 
-.PHONY: all update frontend-update backend-update build check test test-wasm frontend-check frontend-test frontend-build backend-build backend-test http-headers-wasm http-headers-worker http-headers-assets publish backend-publish backend-publish-build backend-deploy guard-release-versions
+.PHONY: all update frontend-update backend-update build check test test-wasm frontend-check frontend-test frontend-build backend-build backend-test http-headers-wasm http-headers-worker http-headers-assets names-assets names-data publish backend-publish backend-publish-build backend-deploy guard-release-versions
 
 IMAGE = europe-north2-docker.pkg.dev/altshift-main/images/altshift-tools:latest
 
@@ -40,7 +40,23 @@ http-headers-assets: http-headers-wasm http-headers-worker
 		brotli --force --best --output=$$file.br $$file && gzip --best --no-name --force --keep $$file || exit 1; \
 	done
 
-backend-build: http-headers-assets
+# The name statistics the /namn page searches in the browser, which cmd/names_data writes and the
+# repository keeps: compressed here like the analysis assets, a megabyte at the best brotli quality.
+NAMES_ASSETS := backend/names_assets
+
+names-assets:
+	@echo "[names] Compressing..."
+	brotli --force --best --output=$(NAMES_ASSETS)/names.txt.br $(NAMES_ASSETS)/names.txt
+	gzip --best --no-name --force --keep $(NAMES_ASSETS)/names.txt
+
+# Rewrites the name statistics: the CD-ROM's CSV, kept outside the repository, and the newborns SCB and
+# Skatteverket publish, fetched. Run it when Skatteverket publishes a new year.
+NAMNMASKIN_CSV ?= $(HOME)/namnmaskin.csv
+
+names-data:
+	go run ./cmd/names_data --namnmaskin $(NAMNMASKIN_CSV) --output $(NAMES_ASSETS)/names.txt
+
+backend-build: http-headers-assets names-assets
 	@echo "[backend] Building..."
 	cd backend && go generate && GOOS=linux go build -a -ldflags="-s -w -buildid=" -installsuffix cgo -o ../service
 

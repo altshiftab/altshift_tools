@@ -2,20 +2,10 @@ package main
 
 import (
 	"embed"
-	"fmt"
 	"io/fs"
-	"net/http"
-	"slices"
-	"time"
 
-	altshiftErrors "github.com/altshiftab/utils_go/pkg/errors"
-	"github.com/altshiftab/utils_go/pkg/errors/types/empty_error"
-	"github.com/altshiftab/utils_go/pkg/errors/types/nil_error"
 	endpointPkg "github.com/altshiftab/utils_go/pkg/http/mux/types/endpoint"
-	"github.com/altshiftab/utils_go/pkg/http/mux/types/endpoint/static_content"
 	"github.com/altshiftab/utils_go/pkg/http/mux/types/response"
-	muxUtils "github.com/altshiftab/utils_go/pkg/http/mux/utils"
-	altshiftHttpUtils "github.com/altshiftab/utils_go/pkg/http/utils"
 )
 
 // The /http-headers page analyses what is pasted into it in the browser, so that cookies, session
@@ -36,10 +26,8 @@ const (
 
 	javascriptContentType = "text/javascript"
 
-	acceptEncodingHeaderName = "Accept-Encoding"
-
 	// The names are fixed, so a browser revalidates rather than keeps a stale copy.
-	httpHeadersAssetsCacheControl = "no-cache"
+	httpHeadersAssetsCacheControl = revalidatedCacheControl
 
 	// A worker takes its policy from its own script's response, not the page's. It loads the glue
 	// beside it, fetches the module and compiles it, and needs nothing else; compiling is what the
@@ -48,24 +36,7 @@ const (
 		"connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 )
 
-// precompressedEncodings are the encodings each asset is built beside, by their file extension. The
-// module is megabytes, and compressing it at the best brotli quality takes seconds of the start of
-// every instance, so it is done once, at build time.
-var precompressedEncodings = []struct {
-	contentEncoding string
-	extension       string
-}{
-	{contentEncoding: "br", extension: ".br"},
-	{contentEncoding: "gzip", extension: ".gz"},
-}
-
-type httpHeadersAsset struct {
-	name        string
-	contentType string
-	headers     []*response.HeaderEntry
-}
-
-var httpHeadersAssetList = []*httpHeadersAsset{
+var httpHeadersAssetList = []*precompressedAsset{
 	{
 		name:        "worker.js",
 		contentType: javascriptContentType,
@@ -83,86 +54,16 @@ var httpHeadersAssetList = []*httpHeadersAsset{
 	{name: "http_headers.wasm", contentType: "application/wasm"},
 }
 
+var httpHeadersAssetSet = &precompressedAssets{
+	description:  "http headers asset",
+	directory:    httpHeadersAssetsDirectory,
+	path:         httpHeadersAssetsPath,
+	cacheControl: httpHeadersAssetsCacheControl,
+	assets:       httpHeadersAssetList,
+}
+
 // newHttpHeadersAssetEndpoints serves the analysis assets in assets, which holds them under
 // http_headers_assets as the Makefile builds them.
 func newHttpHeadersAssetEndpoints(assets fs.FS) ([]*endpointPkg.Endpoint, error) {
-	if assets == nil {
-		return nil, altshiftErrors.NewWithTrace(nil_error.New("assets"))
-	}
-
-	lastModified := time.Now().UTC().Format(http.TimeFormat)
-
-	endpoints := make([]*endpointPkg.Endpoint, 0, len(httpHeadersAssetList))
-	for _, asset := range httpHeadersAssetList {
-		staticContent, err := makeHttpHeadersAssetContent(assets, asset, lastModified)
-		if err != nil {
-			return nil, fmt.Errorf("make http headers asset content: %w", err)
-		}
-
-		endpoints = append(endpoints, &endpointPkg.Endpoint{
-			Path:          httpHeadersAssetsPath + asset.name,
-			Method:        http.MethodGet,
-			Public:        true,
-			StaticContent: staticContent,
-		})
-	}
-
-	return endpoints, nil
-}
-
-func readHttpHeadersAsset(assets fs.FS, name string) ([]byte, error) {
-	data, err := fs.ReadFile(assets, httpHeadersAssetsDirectory+"/"+name)
-	if err != nil {
-		return nil, altshiftErrors.NewWithTrace(fmt.Errorf("fs read file: %w", err), name)
-	}
-	if len(data) == 0 {
-		return nil, altshiftErrors.NewWithTrace(empty_error.NewWithInstance("http headers asset", name))
-	}
-
-	return data, nil
-}
-
-func makeHttpHeadersAssetContent(
-	assets fs.FS,
-	asset *httpHeadersAsset,
-	lastModified string,
-) (*static_content.StaticContent, error) {
-	if asset == nil {
-		return nil, altshiftErrors.NewWithTrace(nil_error.New("http headers asset"))
-	}
-
-	data, err := readHttpHeadersAsset(assets, asset.name)
-	if err != nil {
-		return nil, err
-	}
-
-	etag := altshiftHttpUtils.MakeStrongEtag(data)
-
-	headers := muxUtils.MakeStaticContentHeaders(asset.contentType, httpHeadersAssetsCacheControl, etag, lastModified)
-	headers = append(headers, asset.headers...)
-	headers = append(headers, &response.HeaderEntry{Name: "Vary", Value: acceptEncodingHeaderName})
-
-	contentEncodingToData := make(map[string]*static_content.StaticContentData, len(precompressedEncodings))
-	for _, encoding := range precompressedEncodings {
-		encodedData, err := readHttpHeadersAsset(assets, asset.name+encoding.extension)
-		if err != nil {
-			return nil, err
-		}
-
-		// The bytes alone: the mux answers with the identity's headers whatever the encoding, adding
-		// Content-Encoding, and revalidates against the identity's ETag.
-		contentEncodingToData[encoding.contentEncoding] = &static_content.StaticContentData{Data: encodedData}
-	}
-
-	return &static_content.StaticContent{
-		StaticContentData: static_content.StaticContentData{
-			Data:         data,
-			Etag:         etag,
-			LastModified: lastModified,
-			// Clipped, because the mux appends each response's own headers to this slice: with spare
-			// capacity, two requests would write into the same backing array.
-			Headers: slices.Clip(headers),
-		},
-		ContentEncodingToData: contentEncodingToData,
-	}, nil
+	return httpHeadersAssetSet.endpoints(assets)
 }
