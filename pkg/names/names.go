@@ -92,6 +92,30 @@ func TitleCase(name string) string {
 	return builder.String()
 }
 
+// displaySpelling is how a newborn source's spelling is shown: as given, unless it is in capitals or
+// has a capital inside a word, as a few in SCB's table do ("SEVERIN", "AnaBelle", "MajaStina"), which
+// TitleCase writes as a name is written. A capital after an apostrophe ("D´Angelo") stays.
+func displaySpelling(name string) string {
+	letters, lower := 0, 0
+	previousLower := false
+	for _, character := range name {
+		if unicode.IsLetter(character) {
+			letters++
+		}
+		if unicode.IsLower(character) {
+			lower++
+		}
+		if previousLower && unicode.IsUpper(character) {
+			return TitleCase(name)
+		}
+		previousLower = unicode.IsLower(character)
+	}
+	if letters > 1 && lower == 0 {
+		return TitleCase(name)
+	}
+	return name
+}
+
 func checkName(name string) error {
 	if strings.TrimSpace(name) == "" {
 		return altshiftErrors.NewWithTrace(empty_error.New("name"))
@@ -139,8 +163,8 @@ func (dataset *Dataset) AddBearers(name string, sex Sex, cohortStart int, count 
 	return nil
 }
 
-// AddNewborns sets the newborns of sex given name in year. The spelling a newborn source gives
-// replaces the register's capitals, the last one added winning.
+// AddNewborns sets the newborns of sex given name in year. The spelling a newborn source gives, as
+// displaySpelling writes it, replaces the register's capitals, the last one added winning.
 func (dataset *Dataset) AddNewborns(name string, sex Sex, year int, count int) error {
 	if err := checkName(name); err != nil {
 		return err
@@ -157,7 +181,7 @@ func (dataset *Dataset) AddNewborns(name string, sex Sex, year int, count int) e
 
 	entry := dataset.entry(name)
 	entry.Newborns[sex][year-dataset.FirstNewbornYear] = count
-	entry.Display = name
+	entry.Display = displaySpelling(name)
 	return nil
 }
 

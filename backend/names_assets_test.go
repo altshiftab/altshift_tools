@@ -42,7 +42,7 @@ func TestNamesAssetEndpoints(t *testing.T) {
 		{
 			name:            "identity",
 			acceptEncoding:  "identity",
-			expectedHeaders: [][2]string{{"Content-Type", "text/plain; charset=utf-8"}, {"Cache-Control", "no-cache"}},
+			expectedHeaders: [][2]string{{"Content-Type", "text/plain; charset=utf-8"}, {"Cache-Control", "no-cache"}, {"X-Robots-Tag", "noindex"}},
 			expectedBody:    "contents of names.txt",
 		},
 		{

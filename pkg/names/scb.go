@@ -110,26 +110,31 @@ type scbQueryVariable struct {
 	Selection *scbSelection `json:"selection"`
 }
 
+type scbResponseFormat struct {
+	Format string `json:"format"`
+}
+
+type scbQuery struct {
+	Query    []*scbQueryVariable `json:"query"`
+	Response *scbResponseFormat  `json:"response"`
+}
+
 // ScbQuery is the body of a POST for the newborns given names, of both sexes and in every year. SCB
-// answers at most 100,000 values a query, so a caller asks for the names a few thousand at a time.
+// answers at most 100,000 values a query, but its gateway gives up on a large one well before that,
+// so a caller asks for a few hundred names at a time.
 func ScbQuery(names []string) ([]byte, error) {
 	if len(names) == 0 {
 		return nil, altshiftErrors.NewWithTrace(empty_error.New("names"))
 	}
 
-	query := struct {
-		Query    []*scbQueryVariable `json:"query"`
-		Response struct {
-			Format string `json:"format"`
-		} `json:"response"`
-	}{
+	query := &scbQuery{
 		Query: []*scbQueryVariable{
 			{Code: scbNameCode, Selection: &scbSelection{Filter: "item", Values: names}},
 			{Code: scbSexCode, Selection: &scbSelection{Filter: "all", Values: []string{"*"}}},
 			{Code: scbYearCode, Selection: &scbSelection{Filter: "all", Values: []string{"*"}}},
 		},
+		Response: &scbResponseFormat{Format: "json"},
 	}
-	query.Response.Format = "json"
 
 	body, err := json.Marshal(query)
 	if err != nil {

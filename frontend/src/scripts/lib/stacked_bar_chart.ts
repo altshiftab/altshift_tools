@@ -5,25 +5,9 @@ import {customElement, property, query, state} from "lit/decorators.js";
 import {css, html, LitElement, nothing, svg, type PropertyValues} from "lit";
 
 import {formatCount, labelStride, peakIndex, sum, ticks} from "./names_chart.ts";
+import {segmentPath, stackSegments, stepActive, type ChartSeries, type StackedBar} from "./stacked_bar_layout.ts";
 
-// A series is colored by its place: --chart-series-0, --chart-series-1 and so on, which the page sets
-// per theme. Colors go through classes and CSSOM rather than attributes, which the page's policy on
-// styles would refuse.
-export interface ChartSeries {
-    name: string;
-}
-
-export interface StackedBar {
-    // Names the bar in the readout and the table: "1940–1944".
-    label: string;
-    // Under the bar, where there is room: "1940".
-    tick: string;
-    // One per series, in the series' order.
-    values: number[];
-    // How the readout and the table write each value, where the count alone would mislead.
-    texts?: string[];
-    total?: string;
-}
+export type {ChartSeries, StackedBar};
 
 const height = 240;
 const top = 12;
@@ -31,20 +15,8 @@ const xAxisBand = 28;
 const plotHeight = height - top - xAxisBand;
 const right = 8;
 const maxBarWidth = 24;
-const segmentGap = 2;
-const cornerRadius = 4;
 // Roughly the width of a digit at the size the ticks are drawn.
 const digitWidth = 7.2;
-
-// segmentPath draws a bar segment, its top corners rounded when it is the top of the bar.
-function segmentPath(x: number, y: number, width: number, segmentHeight: number, rounded: boolean): string {
-    const bottom = y + segmentHeight;
-    const radius = rounded ? Math.min(cornerRadius, width / 2, segmentHeight) : 0;
-    if (radius === 0)
-        return `M${x},${bottom}V${y}H${x + width}V${bottom}Z`;
-    return `M${x},${bottom}V${y + radius}A${radius},${radius} 0 0 1 ${x + radius},${y}` +
-        `H${x + width - radius}A${radius},${radius} 0 0 1 ${x + width},${y + radius}V${bottom}Z`;
-}
 
 @customElement("stacked-bar-chart")
 export class StackedBarChart extends LitElement {
@@ -300,31 +272,9 @@ export class StackedBarChart extends LitElement {
     }
 
     #onKeyDown(event: KeyboardEvent): void {
-        const last = this.bars.length - 1;
-        if (last < 0)
+        const next = stepActive(event.key, this._active, this.bars.length);
+        if (next === null)
             return;
-
-        const current = this._active ?? -1;
-        let next: number | undefined;
-        switch (event.key) {
-            case "ArrowRight":
-                next = Math.min(last, current + 1);
-                break;
-            case "ArrowLeft":
-                next = current < 0 ? last : Math.max(0, current - 1);
-                break;
-            case "Home":
-                next = 0;
-                break;
-            case "End":
-                next = last;
-                break;
-            case "Escape":
-                this._active = undefined;
-                return;
-            default:
-                return;
-        }
         event.preventDefault();
         this._active = next;
     }
@@ -355,19 +305,10 @@ export class StackedBarChart extends LitElement {
 
         const bars = this.bars.map((bar, index) => {
             const x = left + index * slot + (slot - barWidth) / 2;
-            const topSegment = bar.values.findLastIndex(value => value > 0);
-            let y = baseline;
-            const segments = bar.values.map((value, seriesIndex) => {
-                if (value <= 0)
-                    return nothing;
-                // A gap of the surface separates a segment from the one under it; the smallest count
-                // still shows.
-                const gap = y < baseline ? segmentGap : 0;
-                const segmentHeight = Math.max(1, scale(value) - gap);
-                y -= segmentHeight + gap;
-                return svg`<path class="series-${seriesIndex}"
-                                 d=${segmentPath(x, y, barWidth, segmentHeight, seriesIndex === topSegment)}></path>`;
-            });
+            const segments = stackSegments(bar.values, baseline, scale).map(segment => svg`
+                <path class="series-${segment.series}"
+                      d=${segmentPath(x, segment.y, barWidth, segment.height, segment.top)}></path>
+            `);
             const dim = this._active !== undefined && this._active !== index;
             return svg`<g class="bar ${dim ? "dim" : ""}">${segments}</g>`;
         });
@@ -428,7 +369,7 @@ export class StackedBarChart extends LitElement {
                  @keydown=${this.#onKeyDown}
                  @focus=${this.#onFocus}
                  @blur=${() => this._active = undefined}
-                 @pointerleave=${() => { if (!this.matches(":focus-within")) this._active = undefined; }}>
+                 @pointerleave=${() => { if (!this._plot.matches(":focus")) this._active = undefined; }}>
                 ${this.#renderPlot()}
             </div>
             <p id="readout" class="visually-hidden" aria-live="polite">${this.#describe(this._active)}</p>

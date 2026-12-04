@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func newTestDataset(t *testing.T) *Dataset {
@@ -118,22 +119,42 @@ func TestDisplay(t *testing.T) {
 		{
 			name: "a newborn spelling replaces the capitals",
 			add: func(dataset *Dataset) error {
-				if err := dataset.AddBearers("ANNMARIE", Female, 1950, 3); err != nil {
+				if err := dataset.AddBearers("D´ANGELO", Male, 1950, 3); err != nil {
 					return err
 				}
-				return dataset.AddNewborns("AnnMarie", Female, 2000, 2)
+				return dataset.AddNewborns("D´Angelo", Male, 2000, 2)
 			},
-			expected: "AnnMarie",
+			expected: "D´Angelo",
 		},
 		{
 			name: "the capitals do not replace a newborn spelling",
 			add: func(dataset *Dataset) error {
-				if err := dataset.AddNewborns("LeiA", Female, 2000, 2); err != nil {
+				if err := dataset.AddNewborns("D´Angelo", Male, 2000, 2); err != nil {
 					return err
 				}
-				return dataset.AddBearers("LEIA", Female, 1990, 1)
+				return dataset.AddBearers("D´ANGELO", Male, 1990, 1)
 			},
-			expected: "LeiA",
+			expected: "D´Angelo",
+		},
+		{
+			name:     "a newborn spelling in capitals is written as a name",
+			add:      func(dataset *Dataset) error { return dataset.AddNewborns("SEVERIN", Male, 2004, 3) },
+			expected: "Severin",
+		},
+		{
+			name:     "a capital inside a word is written as a name",
+			add:      func(dataset *Dataset) error { return dataset.AddNewborns("AnaBelle", Female, 2010, 2) },
+			expected: "Anabelle",
+		},
+		{
+			name:     "a capital after an apostrophe stays",
+			add:      func(dataset *Dataset) error { return dataset.AddNewborns("D´Angelo", Male, 2010, 2) },
+			expected: "D´Angelo",
+		},
+		{
+			name:     "a one-letter name stays",
+			add:      func(dataset *Dataset) error { return dataset.AddNewborns("A", Female, 2010, 2) },
+			expected: "A",
 		},
 		{
 			name: "the last newborn source wins",
@@ -301,26 +322,16 @@ func TestScbQuery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("query: %v", err)
 	}
-	var query struct {
-		Query []struct {
-			Code      string `json:"code"`
-			Selection struct {
-				Filter string   `json:"filter"`
-				Values []string `json:"values"`
-			} `json:"selection"`
-		} `json:"query"`
-		Response struct {
-			Format string `json:"format"`
-		} `json:"response"`
-	}
+	var query scbQuery
 	if err := json.Unmarshal(body, &query); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
-	if len(query.Query) != 3 || query.Query[0].Code != "Tilltalsnamn" || !slices.Equal(query.Query[0].Selection.Values, []string{"Anna", "Liam"}) {
+	if len(query.Query) != 3 || query.Query[0] == nil || query.Query[0].Selection == nil ||
+		query.Query[0].Code != "Tilltalsnamn" || !slices.Equal(query.Query[0].Selection.Values, []string{"Anna", "Liam"}) {
 		t.Errorf("query %s", body)
 	}
-	if query.Response.Format != "json" {
-		t.Errorf("format %q", query.Response.Format)
+	if query.Response == nil || query.Response.Format != "json" {
+		t.Errorf("response %s", body)
 	}
 
 	if _, err := ScbQuery(nil); err == nil {
@@ -426,16 +437,17 @@ func TestReadSkatteverket(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read: %v", err)
 	}
-	expected := []SkatteverketNewborns{
-		{Name: "Åke", Sex: Male, Year: 2025, Count: 12, Updated: "2026-06-14"},
-		{Name: "Chloé", Sex: Female, Year: 2025, Count: 7, Updated: "2026-06-14"},
+	updated := time.Date(2026, time.June, 14, 0, 0, 0, 0, time.UTC)
+	expected := []*SkatteverketNewborns{
+		{Name: "Åke", Sex: Male, Year: 2025, Count: 12, Updated: updated},
+		{Name: "Chloé", Sex: Female, Year: 2025, Count: 7, Updated: updated},
 	}
 	if len(newborns) != len(expected) {
 		t.Fatalf("%d newborns, want %d", len(newborns), len(expected))
 	}
 	for index, entry := range newborns {
-		if *entry != expected[index] {
-			t.Errorf("newborns[%d] = %+v, want %+v", index, *entry, expected[index])
+		if *entry != *expected[index] {
+			t.Errorf("newborns[%d] = %+v, want %+v", index, *entry, *expected[index])
 		}
 	}
 
@@ -447,6 +459,10 @@ func TestReadSkatteverket(t *testing.T) {
 		{name: "a C1 control byte", data: append(latin1(t, skatteverketHeaderLine), []byte("\"Total\",\"2026-06-14\",\"2025\",\"\x8aa\",\"Kvinna\",\"1\",\"x\",\"5\"\n")...)},
 		{name: "an unknown sex", data: latin1(t, skatteverketHeaderLine+`"Total","2026-06-14","2025","Alex","Annan","1","x","5"`+"\n")},
 		{name: "a count that is no number", data: latin1(t, skatteverketHeaderLine+`"Total","2026-06-14","2025","Alex","Man","1","x","fem"`+"\n")},
+		{name: "an update day in another format", data: latin1(t, skatteverketHeaderLine+`"Total","20260614","2025","Alex","Man","1","x","5"`+"\n")},
+		{name: "an update day without leading zeros", data: latin1(t, skatteverketHeaderLine+`"Total","2026-6-14","2025","Alex","Man","1","x","5"`+"\n")},
+		{name: "no rows for the whole country", data: latin1(t, skatteverketHeaderLine+`"Riket","2026-06-14","2025","Alex","Man","1","x","5"`+"\n")},
+		{name: "no rows at all", data: latin1(t, skatteverketHeaderLine)},
 	} {
 		t.Run(refused.name, func(t *testing.T) {
 			t.Parallel()
@@ -460,15 +476,19 @@ func TestReadSkatteverket(t *testing.T) {
 func TestCompleteYears(t *testing.T) {
 	t.Parallel()
 
+	day := func(year int, month time.Month, day int) time.Time {
+		return time.Date(year, month, day, 0, 0, 0, 0, time.UTC)
+	}
 	newborns := []*SkatteverketNewborns{
-		{Year: 2021, Updated: "2023-12-16"},
-		{Year: 2023, Updated: "2024-06-13"},
-		{Year: 2024, Updated: "2025-06-14"},
-		{Year: 2025, Updated: "2026-06-14"},
-		// Published as it goes: updated before it ended.
-		{Year: 2026, Updated: "2026-06-14"},
+		{Year: 2021, Updated: day(2023, time.December, 16)},
+		{Year: 2023, Updated: day(2024, time.June, 13)},
+		{Year: 2024, Updated: day(2025, time.June, 14)},
+		{Year: 2025, Updated: day(2026, time.June, 14)},
+		// Published as it goes: updated before it ended, on its last day too.
+		{Year: 2026, Updated: day(2026, time.June, 14)},
+		{Year: 2027, Updated: day(2027, time.December, 31)},
 		// One name of a year updated late makes no difference; one updated early makes it incomplete.
-		{Year: 2024, Updated: "2024-11-30"},
+		{Year: 2024, Updated: day(2024, time.November, 30)},
 		nil,
 	}
 	if got := CompleteYears(newborns, 2022); !slices.Equal(got, []int{2023, 2025}) {

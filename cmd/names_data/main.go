@@ -46,6 +46,8 @@ const (
 var (
 	errUnexpectedStatus = errors.New("an unexpected status")
 	errYearMissing      = errors.New("skatteverket misses a year")
+	errTooLarge         = errors.New("a response over the limit")
+	errNoYears          = errors.New("skatteverket gives no year after scb's")
 )
 
 type settings struct {
@@ -131,9 +133,14 @@ func fetchOnce(ctx context.Context, client *http.Client, method string, url stri
 	}
 	defer response.Body.Close()
 
-	data, err := io.ReadAll(io.LimitReader(response.Body, maxResponseBytes))
+	// One byte past the limit says the response was cut, which a CSV ending on a whole record would
+	// otherwise hide.
+	data, err := io.ReadAll(io.LimitReader(response.Body, maxResponseBytes+1))
 	if err != nil {
 		return nil, response.StatusCode, altshiftErrors.NewWithTrace(fmt.Errorf("io read all: %w", err), method, url)
+	}
+	if len(data) > maxResponseBytes {
+		return nil, response.StatusCode, altshiftErrors.NewWithTrace(fmt.Errorf("%w: %d bytes", errTooLarge, maxResponseBytes), method, url)
 	}
 	if response.StatusCode != http.StatusOK {
 		return nil, response.StatusCode, altshiftErrors.NewWithTrace(fmt.Errorf("%w: %d", errUnexpectedStatus, response.StatusCode), method, url)
@@ -163,9 +170,12 @@ func run(ctx context.Context, settings *settings, logger *slog.Logger) error {
 		return fmt.Errorf("read skatteverket: %w", err)
 	}
 
-	// Skatteverket's years follow SCB's, without a gap.
+	// Skatteverket's years follow SCB's, without a gap; none at all would mean its file changed.
 	lastNewbornYear := table.LastYear()
 	skatteverketYears := names.CompleteYears(skatteverketNewborns, table.LastYear())
+	if len(skatteverketYears) == 0 {
+		return altshiftErrors.NewWithTrace(fmt.Errorf("%w: %d", errNoYears, table.LastYear()))
+	}
 	for _, year := range skatteverketYears {
 		if year != lastNewbornYear+1 {
 			return altshiftErrors.NewWithTrace(fmt.Errorf("%w: %d without %d", errYearMissing, year, lastNewbornYear+1), skatteverketYears)

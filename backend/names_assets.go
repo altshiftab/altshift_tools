@@ -5,6 +5,7 @@ import (
 	"io/fs"
 
 	endpointPkg "github.com/altshiftab/utils_go/pkg/http/mux/types/endpoint"
+	"github.com/altshiftab/utils_go/pkg/http/mux/types/response"
 )
 
 // The /namn page searches the name statistics in the browser, so that no name searched for is ever
@@ -27,7 +28,12 @@ var namesAssetSet = &precompressedAssets{
 	// The name stays when a year's figures are added.
 	cacheControl: revalidatedCacheControl,
 	assets: []*precompressedAsset{
-		{name: "names.txt", contentType: "text/plain; charset=utf-8"},
+		{
+			name:        "names.txt",
+			contentType: "text/plain; charset=utf-8",
+			// The page is what is meant to be found; the list behind it is not a page of its own.
+			headers: []*response.HeaderEntry{{Name: "X-Robots-Tag", Value: "noindex"}},
+		},
 	},
 }
 

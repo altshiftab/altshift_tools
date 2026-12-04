@@ -8,7 +8,7 @@ import (
 	"io"
 	"slices"
 	"strconv"
-	"strings"
+	"time"
 	"unicode/utf8"
 
 	altshiftErrors "github.com/altshiftab/utils_go/pkg/errors"
@@ -34,8 +34,8 @@ type SkatteverketNewborns struct {
 	Sex   Sex
 	Year  int
 	Count int
-	// Updated is the date the year's figures were last updated, as YYYY-MM-DD.
-	Updated string
+	// Updated is the day the year's figures were last updated.
+	Updated time.Time
 }
 
 // latin1Reader reads ISO 8859-1 as UTF-8. A byte the C1 controls would take is refused rather than
@@ -71,7 +71,8 @@ func (latin1 *latin1Reader) Read(buffer []byte) (int, error) {
 }
 
 // ReadSkatteverket reads the country's figures out of the CSV read from reader; the counties' and
-// municipalities' are left.
+// municipalities' are left. A file with none for the country is refused: the grouping would have
+// been renamed, and the years only Skatteverket has would go missing without a word.
 func ReadSkatteverket(reader io.Reader) ([]*SkatteverketNewborns, error) {
 	if reader == nil {
 		return nil, altshiftErrors.NewWithTrace(nil_error.New("reader"))
@@ -92,6 +93,11 @@ func ReadSkatteverket(reader io.Reader) ([]*SkatteverketNewborns, error) {
 	for {
 		record, err := csvReader.Read()
 		if errors.Is(err, io.EOF) {
+			if len(newborns) == 0 {
+				return nil, altshiftErrors.NewWithTrace(
+					fmt.Errorf("%w: no rows grouped %q", altshiftErrors.ErrValidationError, skatteverketTotalGrouping),
+				)
+			}
 			return newborns, nil
 		}
 		if err != nil {
@@ -115,7 +121,12 @@ func ReadSkatteverket(reader io.Reader) ([]*SkatteverketNewborns, error) {
 			return nil, altshiftErrors.NewWithTrace(fmt.Errorf("strconv atoi count: %w", err), name, record[7])
 		}
 
-		newborns = append(newborns, &SkatteverketNewborns{Name: name, Sex: sex, Year: year, Count: count, Updated: record[1]})
+		updated, err := time.Parse(time.DateOnly, record[1])
+		if err != nil {
+			return nil, altshiftErrors.NewWithTrace(fmt.Errorf("time parse updated: %w", err), name, record[1])
+		}
+
+		newborns = append(newborns, &SkatteverketNewborns{Name: name, Sex: sex, Year: year, Count: count, Updated: updated})
 	}
 }
 
@@ -127,7 +138,7 @@ func CompleteYears(newborns []*SkatteverketNewborns, afterYear int) []int {
 		if entry == nil || entry.Year <= afterYear {
 			continue
 		}
-		updatedAfterTheYear := strings.Compare(entry.Updated, fmt.Sprintf("%04d-12-31", entry.Year)) > 0
+		updatedAfterTheYear := entry.Updated.Year() > entry.Year
 		if previous, seen := complete[entry.Year]; seen {
 			complete[entry.Year] = previous && updatedAfterTheYear
 		} else {

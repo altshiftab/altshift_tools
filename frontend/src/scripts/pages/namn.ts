@@ -2,20 +2,9 @@ import {customElement, query, state} from "lit/decorators.js";
 import {css, html, LitElement, nothing} from "lit";
 
 import {NameIndex, type NameFigures} from "../lib/names_data.ts";
-import {
-    cohortLabel,
-    cohortStart,
-    countOf,
-    formatCount,
-    hashForName,
-    nameFromHash,
-    peakIndex,
-    reportingThreshold,
-    sum,
-    totals,
-} from "../lib/names_chart.ts";
+import {cohortLabel, countOf, formatCount, hashForName, nameFromHash} from "../lib/names_chart.ts";
+import {resultView, type ResultView} from "../lib/names_view.ts";
 import "../lib/stacked_bar_chart.ts";
-import type {StackedBar} from "../lib/stacked_bar_chart.ts";
 
 // The whole of the name statistics, the same file for everyone; a name searched for never leaves the
 // browser, the part of a link after # included.
@@ -25,56 +14,6 @@ const examples = ["Maja", "Karl", "Liam", "Margareta"];
 
 const bearerSeries = [{name: "Kvinnor"}, {name: "Män"}];
 const newbornSeries = [{name: "Flickor"}, {name: "Pojkar"}];
-
-interface ResultView {
-    bearersFemale: number;
-    bearersMale: number;
-    // The cohort with the most bearers, or -1.
-    peak: number;
-    bearerBars: StackedBar[];
-    newbornsFemale: number;
-    newbornsMale: number;
-    newbornBars: StackedBar[];
-}
-
-function resultView(figures: NameFigures, index: NameIndex): ResultView {
-    const {cohorts, newbornYears} = index;
-
-    const bearerBars: StackedBar[] = figures.bearers.female.map((female, cohort) => ({
-        label: cohortLabel(cohorts, cohort),
-        tick: String(cohortStart(cohorts, cohort)),
-        values: [female, figures.bearers.male[cohort]],
-    }));
-
-    // A year a source gives nothing for had fewer than it reports, or none.
-    const newbornBars: StackedBar[] = figures.newborns.female.map((female, offset) => {
-        const year = newbornYears.first + offset;
-        const male = figures.newborns.male[offset];
-        const unreported = `färre än ${reportingThreshold(newbornYears, year)}`;
-        let total = formatCount(female + male);
-        if (female === 0 && male === 0)
-            total = "–";
-        else if (female === 0 || male === 0)
-            total = `minst ${total}`;
-        return {
-            label: String(year),
-            tick: String(year),
-            values: [female, male],
-            texts: [female > 0 ? formatCount(female) : unreported, male > 0 ? formatCount(male) : unreported],
-            total,
-        };
-    });
-
-    return {
-        bearersFemale: sum(figures.bearers.female),
-        bearersMale: sum(figures.bearers.male),
-        peak: peakIndex(totals(figures.bearers.female, figures.bearers.male)),
-        bearerBars,
-        newbornsFemale: sum(figures.newborns.female),
-        newbornsMale: sum(figures.newborns.male),
-        newbornBars,
-    };
-}
 
 @customElement("namn-content")
 export default class NamnContent extends LitElement {
@@ -324,7 +263,11 @@ export default class NamnContent extends LitElement {
         this._searched = name;
         this.#closeSuggestions();
         if (name === "") {
+            // Back at the page without a name, as at the start.
             this._figures = undefined;
+            this.#view = undefined;
+            if (this._input)
+                this._input.value = "";
             return;
         }
         if (!this._index)
@@ -369,7 +312,10 @@ export default class NamnContent extends LitElement {
                 event.preventDefault();
                 break;
             case "ArrowUp":
-                if (count > 0)
+                // As a combobox does: the arrows open the list when it is closed.
+                if (count === 0)
+                    this.#onInput();
+                else
                     this._activeSuggestion = this._activeSuggestion <= 0 ? count - 1 : this._activeSuggestion - 1;
                 event.preventDefault();
                 break;
@@ -385,6 +331,8 @@ export default class NamnContent extends LitElement {
         }
     }
 
+    // A suggestion is chosen on click, which only the primary button and a tap that is no scroll give;
+    // its mousedown is cancelled so that the input keeps the focus, and the list stays, until then.
     #choose(name: string): void {
         this._input.value = name;
         this.#closeSuggestions();
@@ -540,7 +488,8 @@ export default class NamnContent extends LitElement {
                         ${this._suggestions.map((suggestion, index) => html`
                             <li id="name-option-${index}" role="option"
                                 aria-selected=${index === this._activeSuggestion ? "true" : "false"}
-                                @pointerdown=${(event: PointerEvent) => { event.preventDefault(); this.#choose(suggestion); }}>
+                                @mousedown=${(event: MouseEvent) => event.preventDefault()}
+                                @click=${() => this.#choose(suggestion)}>
                                 ${suggestion}
                             </li>
                         `)}

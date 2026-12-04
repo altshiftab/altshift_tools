@@ -40,7 +40,16 @@ func latin1(t *testing.T, s string) []byte {
 	return encoded
 }
 
-func newSources(t *testing.T, scbTableStatus int) *httptest.Server {
+type testQuery struct {
+	Query []*struct {
+		Code      string `json:"code"`
+		Selection *struct {
+			Values []string `json:"values"`
+		} `json:"selection"`
+	} `json:"query"`
+}
+
+func newSources(t *testing.T, scbTableStatus int, skatteverket string) *httptest.Server {
 	t.Helper()
 
 	mux := http.NewServeMux()
@@ -52,24 +61,18 @@ func newSources(t *testing.T, scbTableStatus int) *httptest.Server {
 		_, _ = io.WriteString(writer, scbTable)
 	})
 	mux.HandleFunc("POST /scb", func(writer http.ResponseWriter, request *http.Request) {
-		var query struct {
-			Query []struct {
-				Code      string `json:"code"`
-				Selection struct {
-					Values []string `json:"values"`
-				} `json:"selection"`
-			} `json:"query"`
-		}
+		var query testQuery
 		if err := json.NewDecoder(request.Body).Decode(&query); err != nil {
 			t.Errorf("decode query: %v", err)
 		}
-		if len(query.Query) == 0 || strings.Join(query.Query[0].Selection.Values, ",") != "Anna,Liam" {
+		if len(query.Query) == 0 || query.Query[0] == nil || query.Query[0].Selection == nil ||
+			strings.Join(query.Query[0].Selection.Values, ",") != "Anna,Liam" {
 			t.Errorf("query %+v", query)
 		}
 		_, _ = io.WriteString(writer, scbAnswer)
 	})
 	mux.HandleFunc("GET /skatteverket", func(writer http.ResponseWriter, _ *http.Request) {
-		_, _ = writer.Write(latin1(t, skatteverketCsv))
+		_, _ = writer.Write(latin1(t, skatteverket))
 	})
 
 	server := httptest.NewServer(mux)
@@ -98,7 +101,7 @@ func newSettings(t *testing.T, server *httptest.Server) *settings {
 func TestRun(t *testing.T) {
 	t.Parallel()
 
-	settings := newSettings(t, newSources(t, http.StatusOK))
+	settings := newSettings(t, newSources(t, http.StatusOK, skatteverketCsv))
 	if err := run(context.Background(), settings, slog.New(slog.DiscardHandler)); err != nil {
 		t.Fatalf("run: %v", err)
 	}
@@ -132,7 +135,7 @@ func TestRun(t *testing.T) {
 func TestRunFailureKeepsTheOutput(t *testing.T) {
 	t.Parallel()
 
-	settings := newSettings(t, newSources(t, http.StatusBadRequest))
+	settings := newSettings(t, newSources(t, http.StatusBadRequest, skatteverketCsv))
 	if err := os.WriteFile(settings.output, []byte("the last statistics"), 0o600); err != nil {
 		t.Fatalf("write output: %v", err)
 	}
@@ -155,5 +158,21 @@ func TestRunFailureKeepsTheOutput(t *testing.T) {
 	}
 	if len(entries) != 2 {
 		t.Errorf("%d files beside the output, want only it and the CSV", len(entries))
+	}
+}
+
+// TestRunWithoutSkatteverketYears checks that a Skatteverket file with no year after SCB's is refused
+// rather than written as statistics that end with SCB.
+func TestRunWithoutSkatteverketYears(t *testing.T) {
+	t.Parallel()
+
+	onlyEarlier := `"GRUPPERING","UPPDATERINGSDATUM","FODELSEAR","NAMN","KÖN","RANGORDNING","GRUPPERINGSVÄRDE","ANTAL"` + "\n" +
+		`"Total","2023-12-16","2021","Liam","Man","20","Ingen gruppering","700"` + "\n"
+	settings := newSettings(t, newSources(t, http.StatusOK, onlyEarlier))
+	if err := run(context.Background(), settings, slog.New(slog.DiscardHandler)); err == nil {
+		t.Fatal("statistics without Skatteverket's years were written")
+	}
+	if _, err := os.Stat(settings.output); err == nil {
+		t.Error("an output was written")
 	}
 }
